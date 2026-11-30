@@ -62,10 +62,15 @@ fun TodayScreen(refresh: Int, stoppedAt: Long?, onEditLimits: () -> Unit) {
             delay(30_000)
         }
     }
-    // The last-5-minutes figures move quickly, so refresh them more often.
+    var paused by remember { mutableStateOf(prefs.isPaused()) }
+    var pauseNote by remember { mutableStateOf(pausedSummary(prefs)) }
+
+    // The last-5-minutes figures and pause state move quickly, so refresh them more often.
     LaunchedEffect(refresh) {
         while (true) {
             recent = withContext(Dispatchers.IO) { UsageRepo.recentUsage(ctx) }
+            paused = prefs.isPaused()
+            pauseNote = pausedSummary(prefs)
             delay(5_000)
         }
     }
@@ -85,12 +90,19 @@ fun TodayScreen(refresh: Int, stoppedAt: Long?, onEditLimits: () -> Unit) {
                 )
                 ScreenTitle("Today")
             }
-            GuardChip(prefs.guardOn)
+            GuardChip(prefs.guardOn, paused)
         }
 
         if (stoppedAt != null) StoppedBanner(stoppedAt)
 
+        if (paused) PauseCard(prefs, onChanged = { paused = prefs.isPaused() })
+
         SummaryCard(stats, cooldowns)
+
+        // The cost of pausing, in plain sight.
+        pauseNote?.let {
+            Text(it, fontSize = 13.sp, color = C.AccentText, fontWeight = FontWeight.SemiBold)
+        }
 
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("Apps used today", Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
@@ -154,21 +166,22 @@ private fun StoppedBanner(stoppedAt: Long) {
 }
 
 @Composable
-private fun GuardChip(on: Boolean) {
+private fun GuardChip(on: Boolean, paused: Boolean) {
+    val (label, bg, dot, fg) = when {
+        paused -> listOf("Paused", Color(0xFFFCEBDD), C.Accent, C.AccentText)
+        on -> listOf("Guard on", C.GreenBg, Color(0xFF1E8A55), C.Green)
+        else -> listOf("Guard off", C.Track, C.Muted, C.Muted)
+    }
     Row(
         Modifier
             .clip(RoundedCornerShape(50))
-            .background(if (on) C.GreenBg else C.Track)
+            .background(bg as Color)
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Box(Modifier.size(8.dp).clip(CircleShape).background(if (on) Color(0xFF1E8A55) else C.Muted))
-        Text(
-            if (on) "Guard on" else "Guard off",
-            fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-            color = if (on) C.Green else C.Muted,
-        )
+        Box(Modifier.size(8.dp).clip(CircleShape).background(dot as Color))
+        Text(label as String, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = fg as Color)
     }
 }
 

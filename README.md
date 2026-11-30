@@ -51,6 +51,7 @@ Usage Guard isn't on the Play Store yet, so you install it straight from GitHub.
 
 | | |
 |---|---|
+| **No off switch** | When you need a break from the guard, you get a **timed pause** (15, 30 or 60 min) that always switches back on by itself. Pausing takes a reason and a 30-second wait, there's **1 hour of pause per day**, and you get a check-in every 15 minutes you spend in limited apps while paused. |
 | **Cooldown lock** | Use a limited app continuously past its limit (default **2 min**) and a full-screen lock takes over for the cooldown (default **15 min**). What was playing is paused. Reopening the app brings the lock back until the timer ends. |
 | **You choose what's limited** | Only apps you switch on, or put in a group, are ever locked. System apps, your phone dialer and everything else are just counted. |
 | **Per-app rules** | Give each app its own limit and cooldown. For example, YouTube gets 10 min, then a 20 min lock. |
@@ -123,6 +124,7 @@ app/src/main/java/com/nishith/usageguard/
 
 | Version | Highlights |
 |---|---|
+| **0.6** | Timed pause instead of an off switch: 30-second wait, daily pause budget, check-ins while paused, paused time on Today |
 | **0.5** | Locks no longer missed (screen switches inside apps, Android 15 launch rules), warning when Android stops the guard, last-5-minutes usage |
 | **0.4** | Motivational videos on the lock screen, NFC tags |
 | **0.3** | Opt-in limits: only the apps you add are locked |

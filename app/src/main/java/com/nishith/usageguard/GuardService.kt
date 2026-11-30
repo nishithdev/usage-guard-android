@@ -21,6 +21,8 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import java.text.DateFormat
+import java.util.Date
 
 /**
  * Runs in the foreground, checks once a second which app is open,
@@ -69,6 +71,11 @@ class GuardService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_RESUME) {
+            flushPausedUsage()
+            if (prefs.endPause()) onPauseEnded(auto = false)
+        }
+        prefs.settleExpiredPause()
         startInForeground()
         if (!prefs.guardOn || !UsageRepo.hasUsageAccess(this)) {
             stopSelf()
@@ -110,6 +117,14 @@ class GuardService : Service() {
             ignoredRefreshedAt = now
         }
 
+        // A pause always ends by itself.
+        if (prefs.pausedUntil in 1..now) {
+            flushPausedUsage()
+            if (prefs.endPause(now)) onPauseEnded(auto = true)
+        }
+        val paused = prefs.isPaused(now)
+        if (paused && now - lastNotificationUpdate > 30_000) updateNotification()
+
         readForegroundEvents(now)
 
         val pkg = currentPkg.takeIf { power.isInteractive }
@@ -125,12 +140,18 @@ class GuardService : Service() {
         val key = rule.key
 
         // Still cooling down but the app is in front again? Lock it again.
+        // This holds while paused too: a pause stops new timing, it doesn't unlock a cooldown.
         val until = prefs.lockedUntil(key)
         if (now < until) {
             lock(rule, pkg, until)
             return
         }
         hideShield()
+
+        if (paused) {
+            trackPausedUsage(pkg, delta, now)
+            return
+        }
 
         // Count continuous time. Leaving for longer than the reset gap starts a new session.
         // For a group, hopping between its apps counts as staying.
@@ -228,6 +249,111 @@ class GuardService : Service() {
         )
     }
 
+    // ---------------- paused mode ----------------
+
+    private var pendingPausedMs = 0L
+    private var pausedSinceCheckinMs = 0L
+    private var lastPausedFlush = 0L
+    private var lastNotificationUpdate = 0L
+
+    /** Counts time in limited apps while paused, and nudges every 15 minutes of it. */
+    private fun trackPausedUsage(pkg: String, delta: Long, now: Long) {
+        pendingPausedMs += delta
+        pausedSinceCheckinMs += delta
+        if (now - lastPausedFlush > 30_000) flushPausedUsage()
+        if (pausedSinceCheckinMs >= GuardPrefs.CHECKIN_MS) {
+            pausedSinceCheckinMs = 0
+            flushPausedUsage()
+            sendCheckin(UsageRepo.label(this, pkg))
+        }
+    }
+
+    private fun flushPausedUsage() {
+        prefs.addPausedUsage(pendingPausedMs)
+        pendingPausedMs = 0
+        lastPausedFlush = System.currentTimeMillis()
+    }
+
+    private fun onPauseEnded(auto: Boolean) {
+        pausedSinceCheckinMs = 0
+        // Limits start fresh from here rather than counting the paused time.
+        sessionMs.clear()
+        lastSeen.clear()
+        updateNotification()
+        if (auto) {
+            notifyNudge(
+                title = "The guard is back on",
+                text = "Your pause ended. Limits apply again.",
+                withResume = false,
+            )
+        }
+    }
+
+    private fun sendCheckin(appLabel: String) {
+        val total = formatDuration(prefs.pausedUsageTodayMs())
+        notifyNudge(
+            title = "15 more minutes on $appLabel while paused",
+            text = "$total in limited apps while paused today. Resume the guard?",
+            withResume = true,
+        )
+    }
+
+    private fun notifyNudge(title: String, text: String, withResume: Boolean) {
+        val nm = getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= 26) {
+            nm.createNotificationChannel(
+                NotificationChannel(CHECKIN_CHANNEL, "Pause check-ins", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "Reminders while the guard is paused, and when it comes back on"
+                }
+            )
+        }
+        val b = NotificationCompat.Builder(this, CHECKIN_CHANNEL)
+            .setSmallIcon(R.drawable.ic_stat_guard)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(openAppIntent())
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+        if (withResume) b.addAction(0, "Resume guard", resumeIntent())
+        runCatching { nm.notify(CHECKIN_ID, b.build()) }
+    }
+
+    private fun openAppIntent(): PendingIntent = PendingIntent.getActivity(
+        this, 0, Intent(this, MainActivity::class.java),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    private fun resumeIntent(): PendingIntent = PendingIntent.getForegroundService(
+        this, 1, Intent(this, GuardService::class.java).setAction(ACTION_RESUME),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    private fun buildNotification(): Notification {
+        val now = System.currentTimeMillis()
+        val b = NotificationCompat.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.ic_stat_guard)
+            .setContentIntent(openAppIntent())
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+        if (prefs.isPaused(now)) {
+            val back = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(prefs.pausedUntil))
+            val left = ((prefs.pausedUntil - now) / 60_000L).coerceAtLeast(1)
+            b.setContentTitle("Paused · back on at $back")
+                .setContentText("$left min left. Cooldowns still apply.")
+                .addAction(0, "Resume now", resumeIntent())
+        } else {
+            b.setContentTitle("Guard on").setContentText("Tracking app time · limits active")
+        }
+        lastNotificationUpdate = now
+        return b.build()
+    }
+
+    private fun updateNotification() {
+        runCatching { getSystemService(NotificationManager::class.java).notify(NOTIF_ID, buildNotification()) }
+    }
+
     private fun hideShield() {
         if (!shield.isShowing) return
         shield.hide()
@@ -275,25 +401,16 @@ class GuardService : Service() {
                 }
             )
         }
-        val open = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-        val n: Notification = NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.ic_stat_guard)
-            .setContentTitle("Guard on")
-            .setContentText("Tracking app time · limits active")
-            .setContentIntent(open)
-            .setOngoing(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .build()
         val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
-        ServiceCompat.startForeground(this, NOTIF_ID, n, type)
+        ServiceCompat.startForeground(this, NOTIF_ID, buildNotification(), type)
     }
 
     companion object {
         private const val CHANNEL = "guard"
+        private const val CHECKIN_CHANNEL = "checkins"
         private const val NOTIF_ID = 1
+        private const val CHECKIN_ID = 2
+        private const val ACTION_RESUME = "com.nishith.usageguard.RESUME"
 
         /** True while the guard is running in this app process. */
         @Volatile
@@ -304,8 +421,11 @@ class GuardService : Service() {
             ContextCompat.startForegroundService(ctx, Intent(ctx, GuardService::class.java))
         }
 
-        fun stop(ctx: Context) {
-            ctx.stopService(Intent(ctx, GuardService::class.java))
+        /** Ends a pause now and updates the notification. */
+        fun resume(ctx: Context) {
+            ContextCompat.startForegroundService(
+                ctx, Intent(ctx, GuardService::class.java).setAction(ACTION_RESUME)
+            )
         }
     }
 }

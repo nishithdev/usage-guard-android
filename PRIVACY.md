@@ -1,6 +1,6 @@
 # Privacy Policy for Usage Guard
 
-*Last updated: November 12, 2026*
+*Last updated: November 29, 2026*
 
 Usage Guard is an Android app that limits how long you stay in the apps you choose. This policy explains what the app reads, where it keeps that information, and how to delete it.
 
@@ -15,6 +15,7 @@ Usage Guard is an Android app that limits how long you stay in the apps you choo
 | **Videos you pick from your gallery** (optional) | To play them on the lock screen | The app keeps a reference to the videos you picked. It doesn't copy or upload them, and it can't see any other photos or videos. |
 | **NFC stickers you set up** (optional) | To recognize your stickers and keep a scan history | Tag names, sticker serial numbers and scan times stay on your phone only |
 | **Your settings** (limits, groups, cooldowns) | To remember your choices | On your phone only |
+| **Pauses** (when, how long, and the reason you typed) | To enforce the daily pause budget and show how often you paused | On your phone only |
 
 ## Permissions
 

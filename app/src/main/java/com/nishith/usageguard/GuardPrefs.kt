@@ -47,6 +47,95 @@ class GuardPrefs(context: Context) {
         get() = sp.getLong("heartbeat", 0L)
         set(v) = sp.edit().putLong("heartbeat", v).apply()
 
+    // ---------------- timed pause (there is no "off") ----------------
+    //
+    // Turning the guard off is what led to lost hours, so v0.6 replaces it with a pause that
+    // always ends by itself, takes a moment to start, and has a daily budget. The numbers
+    // are deliberately not settings: being able to raise them when bored would defeat them.
+
+    /** When the current pause ends (epoch ms), or 0 when not paused. */
+    val pausedUntil: Long get() = sp.getLong("paused_until", 0L)
+
+    private val pauseStartedAt: Long get() = sp.getLong("pause_started", 0L)
+
+    fun isPaused(now: Long = System.currentTimeMillis()) = now < pausedUntil
+
+    /** Pause time used today, including the pause that's running now. */
+    fun pauseUsedTodayMs(now: Long = System.currentTimeMillis()): Long {
+        val done = sp.getLong(dayKey("pause_used"), 0L)
+        val running = if (isPaused(now)) (now - maxOf(pauseStartedAt, startOfToday())).coerceAtLeast(0) else 0L
+        return done + running
+    }
+
+    fun pauseLeftTodayMs(now: Long = System.currentTimeMillis()) =
+        (PAUSE_BUDGET_MS - pauseUsedTodayMs(now)).coerceAtLeast(0)
+
+    fun pauseCountToday(): Int = sp.getInt(dayKey("pause_count"), 0)
+
+    /** Starts a pause, capped by what's left of today's budget. Returns when it ends, or 0 if none left. */
+    fun startPause(minutes: Int, reason: String, now: Long = System.currentTimeMillis()): Long {
+        if (isPaused(now)) return pausedUntil
+        val len = minOf(minutes * 60_000L, pauseLeftTodayMs(now))
+        if (len < 60_000L) return 0L
+        val until = now + len
+        val log = JSONArray(sp.getString("pause_log", "[]"))
+        val entry = JSONObject().put("at", now).put("min", len / 60_000L).put("reason", reason.take(120))
+        val trimmed = JSONArray().put(entry)
+        for (i in 0 until minOf(log.length(), 29)) trimmed.put(log.get(i))
+        sp.edit()
+            .putLong("paused_until", until)
+            .putLong("pause_started", now)
+            .putInt(dayKey("pause_count"), pauseCountToday() + 1)
+            .putString("pause_log", trimmed.toString())
+            .apply()
+        return until
+    }
+
+    /**
+     * Ends the pause (early, or when its time is up) and books the time it ran against
+     * today's budget. Returns true if a pause was running.
+     */
+    fun endPause(now: Long = System.currentTimeMillis()): Boolean {
+        val started = pauseStartedAt
+        if (pausedUntil == 0L && started == 0L) return false
+        val end = minOf(now, pausedUntil.takeIf { it > 0 } ?: now)
+        val ran = (end - maxOf(started, startOfToday())).coerceAtLeast(0)
+        val key = dayKey("pause_used")
+        sp.edit()
+            .putLong(key, sp.getLong(key, 0L) + ran)
+            .putLong("paused_until", 0L)
+            .putLong("pause_started", 0L)
+            .apply()
+        return true
+    }
+
+    /** If a pause ran out while nothing was watching (app closed, phone off), close it now. */
+    fun settleExpiredPause(now: Long = System.currentTimeMillis()): Boolean =
+        pausedUntil in 1..now && endPause(now)
+
+    /** Time spent in limited apps while paused today: the cost of pausing, shown on Today. */
+    fun pausedUsageTodayMs(): Long = sp.getLong(dayKey("paused_usage"), 0L)
+
+    fun addPausedUsage(ms: Long) {
+        if (ms <= 0) return
+        val key = dayKey("paused_usage")
+        sp.edit().putLong(key, sp.getLong(key, 0L) + ms).apply()
+    }
+
+    /** Most recent pauses, newest first: when, how long, and the reason given. */
+    fun pauseLog(): List<Triple<Long, Long, String>> = runCatching {
+        val a = JSONArray(sp.getString("pause_log", "[]"))
+        (0 until a.length()).map {
+            val o = a.getJSONObject(it)
+            Triple(o.getLong("at"), o.getLong("min"), o.optString("reason"))
+        }
+    }.getOrDefault(emptyList())
+
+    private fun dayKey(name: String) = "${name}_${LocalDate.now()}"
+
+    private fun startOfToday(): Long =
+        LocalDate.now().atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+
     /** Continuous time in one app before it locks. */
     var defaultLimitSec: Int
         get() = sp.getInt("default_limit", 120)
@@ -96,8 +185,17 @@ class GuardPrefs(context: Context) {
             .apply()
     }
 
+    /** v0.6 removed the off switch: if the guard was left off, turn it back on. */
+    private fun migrateToAlwaysOn() {
+        if (sp.getBoolean("always_on_migrated", false)) return
+        val edit = sp.edit().putBoolean("always_on_migrated", true)
+        if (sp.getBoolean("setup_done", false)) edit.putBoolean("guard_on", true)
+        edit.apply()
+    }
+
     init {
         migrateToOptIn()
+        migrateToAlwaysOn()
     }
 
     // ---------------- per-app overrides (null = default) ----------------
@@ -253,6 +351,18 @@ class GuardPrefs(context: Context) {
     }.toString()
 
     companion object {
+        /** Total pause time allowed per day. */
+        const val PAUSE_BUDGET_MS = 60 * 60_000L
+
+        /** Pause lengths on offer, in minutes. There is no "until I turn it back on". */
+        val PAUSE_OPTIONS = listOf(15, 30, 60)
+
+        /** Seconds the Pause button stays locked after opening the dialog. */
+        const val PAUSE_WAIT_SEC = 30
+
+        /** While paused, nudge after this much time in limited apps. */
+        const val CHECKIN_MS = 15 * 60_000L
+
         val SOCIAL_APPS = listOf(
             "com.instagram.android",
             "com.instagram.barcelona", // Threads

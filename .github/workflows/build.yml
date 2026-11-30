@@ -20,6 +20,9 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v6
 
+      - name: Run unit tests
+        run: ./gradlew testReleaseUnitTest --no-daemon
+
       - name: Build APK
         run: ./gradlew assembleRelease --no-daemon
 
@@ -27,3 +30,10 @@ jobs:
         with:
           name: usage-guard-apk
           path: app/build/outputs/apk/release/app-release.apk
+
+      - name: Keep test reports if anything failed
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports
+          path: app/build/reports/tests/

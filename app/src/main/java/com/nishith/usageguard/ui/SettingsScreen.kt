@@ -35,7 +35,6 @@ import com.nishith.usageguard.formatSeconds
 fun SettingsScreen(refresh: Int) {
     val ctx = LocalContext.current
     val prefs = remember { GuardPrefs(ctx) }
-    var guardOn by remember { mutableStateOf(prefs.guardOn) }
     var limit by remember { mutableIntStateOf(prefs.defaultLimitSec) }
     var cooldown by remember { mutableIntStateOf(prefs.defaultCooldownSec) }
     var gap by remember { mutableIntStateOf(prefs.resetGapSec) }
@@ -50,24 +49,8 @@ fun SettingsScreen(refresh: Int) {
     ) {
         ScreenTitle("Settings")
 
-        WhiteCard {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                LabelBlock(
-                    "Guard",
-                    if (guardOn) "Tracking app time and enforcing cooldowns" else "Paused. Nothing is tracked or locked",
-                    Modifier.weight(1f),
-                )
-                Switch(
-                    checked = guardOn,
-                    onCheckedChange = {
-                        guardOn = it
-                        prefs.guardOn = it
-                        if (it) GuardService.start(ctx) else GuardService.stop(ctx)
-                    },
-                    colors = SwitchDefaults.colors(checkedTrackColor = C.Ink),
-                )
-            }
-        }
+        // No off switch: only a timed pause that switches itself back on (v0.6).
+        PauseCard(prefs)
 
         WhiteCard {
             SectionLabel("Cooldown rules")
