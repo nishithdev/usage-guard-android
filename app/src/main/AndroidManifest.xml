@@ -27,9 +27,12 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.HOME" />
         </intent>
+        <!-- Sentinel, the developer's on-device app monitor. Lets the bundled SDK find it. -->
+        <provider android:authorities="dev.nishith.sentinel.ingest" />
     </queries>
 
     <application
+        android:name=".UsageGuardApp"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"

@@ -1,6 +1,6 @@
 # Privacy Policy for Usage Guard
 
-*Last updated: November 29, 2026*
+*Last updated: December 21, 2026*
 
 Usage Guard is an Android app that limits how long you stay in the apps you choose. This policy explains what the app reads, where it keeps that information, and how to delete it.
 
@@ -16,6 +16,7 @@ Usage Guard is an Android app that limits how long you stay in the apps you choo
 | **NFC stickers you set up** (optional) | To recognize your stickers and keep a scan history | Tag names, sticker serial numbers and scan times stay on your phone only |
 | **Your settings** (limits, groups, cooldowns) | To remember your choices | On your phone only |
 | **Pauses** (when, how long, and the reason you typed) | To enforce the daily pause budget and show how often you paused | On your phone only |
+| **Crash and health reports** (only if the developer's Sentinel app is installed) | So the developer can see if Usage Guard crashed or stopped running: crash stack traces, the reason the app last closed, the app version, and whether the guard is running | Passed to the Sentinel app **on the same phone**, never off it. On a phone without Sentinel (signed by the developer), nothing is sent. Contains none of your usage data, apps, pauses, videos or tags. |
 
 ## Permissions
 
@@ -29,7 +30,7 @@ Usage Guard does **not** request internet access, so it has no way to send anyth
 
 ## Sharing
 
-None. No data is collected by the developer or shared with third parties.
+None. No data is collected by the developer or shared with third parties. The crash and health reports above stay on the same phone and only go to the developer's own monitoring app, if it is installed there.
 
 ## Children
 

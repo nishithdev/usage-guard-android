@@ -35,6 +35,7 @@ Privacy policy URL: `https://github.com/nishithdev/usage-guard-android/blob/main
 
 Notes for the reviewer, if asked:
 - App usage information (which app is open, for how long) is read with Usage Access and **processed only on the device**. Under Play's definition, data processed only on-device that is never sent off the device is not "collected".
+- The bundled Sentinel SDK sends crash/exit reports, the app version and a "still running" heartbeat to the Sentinel app over an on-device ContentProvider, only when Sentinel signed with the developer's key is installed. Nothing leaves the device, so this is not "collected" or "shared" either, and the answer stays **No**.
 - The app has **no `INTERNET` permission**.
 - Gallery videos are chosen with the system photo picker; the app keeps only a reference to the chosen files.
 
