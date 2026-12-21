@@ -17,6 +17,7 @@ import android.util.Log
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -36,7 +37,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * every call is a silent no-op. Nothing leaves the phone.
  */
 object Sentinel {
-    const val SDK_VERSION = "1.1.0"
+    const val SDK_VERSION = "1.2.0"
     private const val TAG = "SentinelSdk"
     private const val AUTHORITY = "dev.nishith.sentinel.ingest"
     private const val HUB_PACKAGE = "dev.nishith.sentinel"
@@ -63,6 +64,12 @@ object Sentinel {
         val trustedHubCerts: Set<String> = setOf(SENTINEL_CERT_SHA256),
         /** Android 11+: report why the previous process died (native crash, ANR, low memory...). */
         val reportExitReasons: Boolean = true,
+        /**
+         * Forward this app's own logcat lines at or above this level to Sentinel on every heartbeat
+         * ('W' = warnings and errors). Null turns it off. Needs no permission: an app can always read
+         * its own process's logs, so Sentinel doesn't need the adb-only READ_LOGS grant for SDK apps.
+         */
+        val forwardLogcatLevel: Char? = 'W',
     )
 
     @Volatile private var app: Application? = null
@@ -92,6 +99,8 @@ object Sentinel {
         val previousStart = prefs.getLong("session_start", 0L)
         val now = System.currentTimeMillis()
         prefs.edit().putString("session", sessionId).putLong("session_start", now).apply()
+        processStart = now - 2_000
+        logcatSince = processStart
 
         post(
             values("HELLO").apply {
@@ -160,6 +169,7 @@ object Sentinel {
 
     private val heartbeat = object : Runnable {
         override fun run() {
+            forwardOwnLogcat()
             send(values("HEARTBEAT").apply { put("foreground", startedActivities.get() > 0) })
             worker.postDelayed(this, config.heartbeatSeconds * 1000L)
         }
@@ -188,7 +198,18 @@ object Sentinel {
                     values("CRASH").apply {
                         put("kind", "CRASH")
                         put("message", "${error.javaClass.name}: ${error.message}".take(500))
-                        put("detail", "Thread: ${thread.name}\n\n" + stackTrace(error))
+                        val recent = try {
+                            readOwnLogcat(processStart, 'I', 150).joinToString("\n") { l ->
+                                "${l.getAsString("level")} ${l.getAsString("tag")}: ${l.getAsString("message")}"
+                            }
+                        } catch (_: Throwable) {
+                            ""
+                        }
+                        put(
+                            "detail",
+                            "Thread: ${thread.name}\n\n" + stackTrace(error) +
+                                if (recent.isNotEmpty()) "\n\n--- Recent log (this process) ---\n$recent" else "",
+                        )
                     },
                 )
             } catch (_: Throwable) {
@@ -283,6 +304,59 @@ object Sentinel {
     }
 
     private fun stackTrace(t: Throwable) = StringWriter().also { t.printStackTrace(PrintWriter(it)) }.toString().take(64_000)
+
+    // ---------------- own logcat ----------------
+
+    @Volatile private var processStart = 0L
+    @Volatile private var logcatSince = 0L
+
+    // "  1734800000.123  1234  1250 W Tag     : message"
+    private val LOG_LINE = Regex("""^\s*(\d+)\.(\d{3})\s+(\d+)\s+(\d+)\s+([VDIWEFA])\s+(.*?)\s*: (.*)$""")
+
+    /** Sends new own-process log lines since the last call. Runs on the worker thread. */
+    private fun forwardOwnLogcat() {
+        val level = config.forwardLogcatLevel ?: return
+        val a = app ?: return
+        if (!hubTrusted(a)) return
+        val rows = try {
+            readOwnLogcat(logcatSince, level, 300)
+        } catch (_: Throwable) {
+            return
+        }
+        if (rows.isEmpty()) return
+        logcatSince = rows.maxOf { it.getAsLong("ts") } + 1
+        try {
+            a.contentResolver.bulkInsert(URI, rows.toTypedArray())
+        } catch (t: Throwable) {
+            Log.v(TAG, "hub unreachable: ${t.message}")
+        }
+    }
+
+    /** This process's logcat since [since], at or above [minLevel]. No permission needed for one's own pid. */
+    private fun readOwnLogcat(since: Long, minLevel: Char, max: Int): List<ContentValues> {
+        val t = String.format(Locale.US, "%d.%03d", since / 1000, since % 1000)
+        val proc = ProcessBuilder(
+            "logcat", "-d", "-v", "epoch", "--pid=${Process.myPid()}", "-T", t, "*:$minLevel",
+        ).redirectErrorStream(true).start()
+        val lines = try {
+            proc.inputStream.bufferedReader().use { it.readLines() }
+        } finally {
+            proc.destroy()
+        }
+        return lines.mapNotNull { line ->
+            val g = LOG_LINE.find(line)?.groupValues ?: return@mapNotNull null
+            ContentValues().apply {
+                put("type", "LOG")
+                put("ts", g[1].toLong() * 1000 + g[2].toLong())
+                put("level", g[5])
+                put("tag", g[6].take(100))
+                put("message", g[7].take(2_000))
+                put("source", "logcat")
+                put("session", sessionId)
+                put("version_code", versionCode)
+            }
+        }.takeLast(max)
+    }
 
     private fun post(v: ContentValues) {
         if (app == null) return
